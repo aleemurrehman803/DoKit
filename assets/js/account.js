@@ -1677,10 +1677,10 @@
          * approval contends on the claim doc, retries, and refuses
          * as no longer pending. If the ledger entry already exists
          * (a previous attempt credited but failed before the flip),
-         * mint nothing and just confirm the flip. Amount bounds
-         * 1..100 are the rules' own (ledgerLegacyClaim); a legacy
-         * claim outside them is refused cleanly instead of minting
-         * and then failing the ledger write. RULES: no change needed
+         * mint nothing and just confirm the flip. The amount is the
+         * recomputed locked daily rate (5..15, inside the rules'
+         * ledgerLegacyClaim bounds), never the stored claim amount.
+         * RULES: no change needed
          * — same ledger doc-id and fields as before. */
         var claimRef = db.collection('coin_claims').doc(id);
         b.disabled = true;
@@ -1690,13 +1690,34 @@
             var cl = (snap && snap.exists) ? (snap.data() || {}) : null;
             if (!cl) { throw new Error(window.dkT ? window.dkT('acct_claim_nf', 'Claim not found.') : 'Claim not found.'); }
             if (cl.status !== 'pending') { throw new Error(window.dkT ? window.dkT('acct_claim_stale', 'Claim is no longer pending.') : 'Claim is no longer pending.'); }
-            var amt = Number(cl.amount) || 0;
-            if (!cl.uid || amt < 1 || amt > 100) { throw new Error(window.dkT ? window.dkT('acct_claim_bad', 'Claim record is incomplete.') : 'Claim record is incomplete.'); }
+            if (!cl.uid || cl.type !== 'daily') { throw new Error(window.dkT ? window.dkT('acct_claim_bad', 'Claim record is incomplete.') : 'Claim record is incomplete.'); }
             ctx.claim = cl;
-            ctx.amount = amt;
             ctx.userRef = db.collection('users').doc(cl.uid);
             ctx.ledgerRef = ctx.userRef.collection('coin_ledger').doc('legacy-' + id);
-            return tx.get(ctx.ledgerRef);
+            /* Batch 1 (29 Dec 2026): the payout is RECOMPUTED from the
+             * locked daily streak rate (5 + approved streak, cap 15),
+             * never from the client-supplied cl.amount — a tampered
+             * amount now settles at the honest rate. The streak is
+             * read as of the claim's own date from the user's approved
+             * daily claims (plain query inside the update function,
+             * same pattern as referrals.js; the pending gate above
+             * stays a tx read). Without DKREF the rate cannot be
+             * verified, so the settle refuses instead of guessing. */
+            if (!window.DKREF || !window.DKREF.dailyClaimRate || !window.DKREF.dailyStreakFromClaims) {
+              throw new Error('Daily claim rate cannot be verified right now. Try again in a moment.');
+            }
+            return db.collection('coin_claims').where('uid', '==', cl.uid).get().then(function (qsnap) {
+              var rows = [];
+              qsnap.forEach(function (doc) { var c = doc.data() || {}; c._id = doc.id; rows.push(c); });
+              var claimMs = (cl.createdAt && typeof cl.createdAt.toDate === 'function')
+                ? cl.createdAt.toDate().getTime() : Date.now();
+              var streak = window.DKREF.dailyStreakFromClaims(rows, claimMs).streak;
+              ctx.amount = window.DKREF.dailyClaimRate(streak);
+              if (!isFinite(ctx.amount) || ctx.amount < 1 || ctx.amount > 15) {
+                throw new Error(window.dkT ? window.dkT('acct_claim_bad', 'Claim record is incomplete.') : 'Claim record is incomplete.');
+              }
+              return tx.get(ctx.ledgerRef);
+            });
           }).then(function (lsnap) {
             ctx.prior = !!(lsnap && lsnap.exists);
             return tx.get(ctx.userRef);
@@ -2300,6 +2321,9 @@
         a.createUserWithEmailAndPassword(email.trim(), pass).then(function(cred){
           var u = cred.user;
           var jobs = [];
+          /* Verification email joins the signup jobs (awaited so the
+           * redirect cannot abort it; failure never fails signup). */
+          jobs.push(sendVerificationEmail(u));
           if (name.trim()) { jobs.push(u.updateProfile({ displayName: name.trim() }).catch(function (e) { window.dkSwallow && window.dkSwallow(e, 'account.js'); })); }
           /* Referral Phase 1: new doc gets referralCode (= own uid) +
            * referrerId (if captured) + consent (if the box was checked).
@@ -2434,8 +2458,35 @@
   }
 
   /* ---------- dashboard + profile (signed-in only) ---------- */
+  /* Email verification (Batch 1, 29 Dec 2026): send the verification
+   * email at email-signup (it was never sent before, so every account
+   * stayed unverified) and prompt once on the next authed page via a
+   * session flag. Sending NEVER blocks or fails signup — a quota /
+   * network failure is swallowed and the referrals-page resend button
+   * (DKREF.renderVerification) remains. Earning is deliberately NOT
+   * gated on verification here: existing users are all unverified
+   * through no fault of their own, and gating them would lock out
+   * legitimate earners — that gate is an owner decision still pending. */
+  function sendVerificationEmail(user){
+    if (!user || user.emailVerified || typeof user.sendEmailVerification !== 'function') {
+      return Promise.resolve(false);
+    }
+    try { sessionStorage.setItem('dokit_verify_prompt', '1'); } catch (e) { window.dkSwallow && window.dkSwallow(e, 'account.js'); }
+    return user.sendEmailVerification().then(function(){ return true; })
+      .catch(function(e){ window.dkSwallow && window.dkSwallow(e, 'account.js'); return false; });
+  }
   function bindAuthedPages(user, doc){
     applyAccountIsolation(user);
+    /* One-time verify prompt after signup (flag set by
+     * sendVerificationEmail); cleared whether shown or not. */
+    try {
+      if (sessionStorage.getItem('dokit_verify_prompt')) {
+        sessionStorage.removeItem('dokit_verify_prompt');
+        if (user && !user.emailVerified) {
+          showMsg('acct-err', (window.dkT ? window.dkT('acct_verify_sent', 'Verification email sent — please check your inbox and verify your email.') : 'Verification email sent — please check your inbox and verify your email.'), false);
+        }
+      }
+    } catch (e) { window.dkSwallow && window.dkSwallow(e, 'account.js'); }
     /* WPM-159 isolation: every local-history read in this function goes
      * through DK2 (keyed by applyAccountIsolation above) — never a raw
      * localStorage.getItem('dk2'). DK2 absent (pages without dk2.js) =>

@@ -22,8 +22,13 @@
  *   denied while the ledger append succeeded — and the same claim
  *   credited twice after a reload). earnStatus() therefore checks
  *   BOTH sources and takes the LONGER wait; claim() is gated on it.
- *   A user tampering with their own browser clock can only shorten
- *   their own wait — production would enforce cooldowns server-side.
+ *   Cooldowns are measured from the ledger entry's SERVER timestamp
+ *   (entry.ts, written by Firestore) whenever present, so a forged
+ *   clientTs cannot backdate an earn. What client code still cannot
+ *   do is read the server's current time without a server round trip
+ *   that writes, so a device clock set FORWARD can still shorten the
+ *   displayed wait — closing that needs rules/server enforcement
+ *   (Batch 1, 29 Dec 2026; documented here rather than faked).
  *   Firestore rules still prevent editing the ledger itself.
  *
  * KNOWN LIMITATIONS (require server-side enforcement for production):
@@ -53,6 +58,54 @@
   var LESSON_COINS = 3;
   var LESSON_COOLDOWN = 24 * 60 * 60 * 1000;
 
+  /* Real lesson ids — the ONLY lesson keys that can ever claim
+   * (Batch 1, 29 Dec 2026: any invented "lesson_<anything>" key used
+   * to pay +3, so unlimited invented keys meant unlimited coins).
+   * English ids mirror assets/js/lessons-data.js (LESSONS, 44 ids);
+   * Urdu ids mirror assets/js/urdu-lessons-data.js (URDU_LESSONS
+   * 1..25, stored by DK2.markLesson as "ur-<id>"). This file loads on
+   * wallet pages that do not load the lesson catalogs, so the ids are
+   * listed here once — adding a lesson to a catalog means adding its
+   * id here too, or that lesson simply cannot claim (fail-closed).
+   * Each lesson pays ONCE ever (earnStatus alreadyClaimed), not once
+   * per day: the ledger entry for the key is the deterministic proof. */
+  var LESSON_IDS = {};
+  ("b-jf b-urk b-dei b-cgn b-rv1 b-tsl b-oba b-vhm b-punc b-rv2 b-wxs " +
+   "b-qyp b-zret b-wrap b-assess i-words i-sent i-speed i-tricky i-rv " +
+   "i-w06 i-w07 i-w08 i-w09 i-w10 i-w11 i-w12 i-w13 i-w14 i-w15 " +
+   "a-para1 a-para2 a-num a-sym a-final a-x06 a-x07 a-x08 a-x09 a-x10 " +
+   "s-01 s-02 s-03 s-04").split(" ").forEach(function (id) { LESSON_IDS[id] = true; });
+  for (var urN = 1; urN <= 25; urN++) { LESSON_IDS["ur-" + urN] = true; }
+
+  /* Classify an earn key: a known EARN key, a real lesson key, or
+   * null (anything else can never claim). */
+  function earnDef(key) {
+    if (EARN[key]) return { coins: EARN[key].coins, cooldownMs: EARN[key].cooldownMs, label: EARN[key].label, lesson: false };
+    if (typeof key === "string" && key.indexOf("lesson_") === 0 && LESSON_IDS[key.slice(7)]) {
+      return { coins: LESSON_COINS, cooldownMs: LESSON_COOLDOWN, label: "Lesson complete (" + key.slice(7) + ")", lesson: true };
+    }
+    return null;
+  }
+
+  /* Milliseconds for a ledger timestamp field: Firestore Timestamp
+   * (toMillis/toDate), plain number, or NaN when absent/unreadable. */
+  function tsMs(v) {
+    if (v == null) return NaN;
+    if (typeof v === "number") return v;
+    if (typeof v.toMillis === "function") return v.toMillis();
+    if (typeof v.toDate === "function") return v.toDate().getTime();
+    return NaN;
+  }
+  /* When an earn happened, for cooldown math: the SERVER timestamp
+   * (entry.ts) wins over the client-stamped clientTs, because
+   * clientTs is whatever the claiming device claimed it was. */
+  function entryEarnMs(entry) {
+    var server = tsMs(entry && entry.ts);
+    if (isFinite(server)) return server;
+    var client = Number(entry && entry.clientTs);
+    return isFinite(client) && client > 0 ? client : NaN;
+  }
+
   var BATTLE_REWARDS = { 1: 50, 2: 30, 3: 20, 4: 10 };
 
   /**
@@ -62,12 +115,15 @@
    * @returns {{ok:boolean, waitMs:number}} ok=true if claimable now.
    */
   function canEarn(profile, key) {
-    var def = EARN[key] || { cooldownMs: LESSON_COOLDOWN };
+    var def = earnDef(key);
+    if (!def) return { ok: false, waitMs: 0, error: "invalid_key" };
     var last = profile && profile.lastEarn && profile.lastEarn[key];
     if (!last) return { ok: true, waitMs: 0 };
     var waitMs = (Number(last) + def.cooldownMs) - Date.now();
     if (waitMs <= 0) return { ok: true, waitMs: 0 };
-    return { ok: false, waitMs: waitMs };
+    /* Clamp: a future-dated stamp (clock games / corrupted profile)
+     * must never lock the user out for longer than one cooldown. */
+    return { ok: false, waitMs: Math.min(waitMs, def.cooldownMs) };
   }
 
   /**
@@ -95,7 +151,8 @@
    */
   var LEDGER_READ_TIMEOUT_MS = 8000;
   function earnStatus(uid, key) {
-    var def = EARN[key] || { cooldownMs: LESSON_COOLDOWN };
+    var def = earnDef(key);
+    if (!def) return Promise.resolve({ ok: false, waitMs: 0, error: "invalid_key" });
     var cooldownMs = def.cooldownMs;
     var profileP = TF.getProfile(uid).then(function (p) {
       return canEarn(p, key);
@@ -116,10 +173,21 @@
         TF.ledgerLastEarn(uid, key).then(function (entry) {
           if (settled) return;
           settled = true; clearTimeout(timer);
-          if (!entry) { resolve({ ok: true, waitMs: 0 }); return; }
-          var waitMs = (Number(entry.clientTs) || 0) + cooldownMs - Date.now();
-          if (waitMs <= 0) resolve({ ok: true, waitMs: 0 });
-          else resolve({ ok: false, waitMs: waitMs });
+          if (!entry) { resolve({ ok: true, waitMs: 0, lastEarnMs: 0 }); return; }
+          /* Server timestamp first (entryEarnMs): a backdated
+           * clientTs no longer ends the cooldown early. lastEarnMs
+           * rides along so claim() can require typing evidence newer
+           * than the last paid claim. A lesson key with ANY prior
+           * entry is already claimed for good (once per lesson). */
+          var lastMs = entryEarnMs(entry);
+          if (def.lesson) {
+            resolve({ ok: false, waitMs: 0, alreadyClaimed: true, lastEarnMs: isFinite(lastMs) ? lastMs : 0 });
+            return;
+          }
+          if (!isFinite(lastMs)) { resolve({ ok: true, waitMs: 0, lastEarnMs: 0 }); return; }
+          var waitMs = lastMs + cooldownMs - Date.now();
+          if (waitMs <= 0) resolve({ ok: true, waitMs: 0, lastEarnMs: lastMs });
+          else resolve({ ok: false, waitMs: Math.min(waitMs, cooldownMs), lastEarnMs: lastMs });
         }).catch(function () {
           if (settled) return;
           settled = true; clearTimeout(timer);
@@ -132,8 +200,9 @@
     return Promise.all([profileP, ledgerP]).then(function (results) {
       var a = results[0], b = results[1];
       if (b.error) return { ok: false, waitMs: 0, error: b.error };
-      if (a.ok && b.ok) return { ok: true, waitMs: 0 };
-      return { ok: false, waitMs: Math.max(a.waitMs, b.waitMs) };
+      if (b.alreadyClaimed) return { ok: false, waitMs: 0, alreadyClaimed: true, lastEarnMs: b.lastEarnMs || 0 };
+      if (a.ok && b.ok) return { ok: true, waitMs: 0, lastEarnMs: b.lastEarnMs || 0 };
+      return { ok: false, waitMs: Math.max(a.waitMs, b.waitMs), lastEarnMs: b.lastEarnMs || 0 };
     });
   }
 
@@ -142,6 +211,46 @@
    * the cooldown. The lock is held until the claim settles. */
 
   var claimLocks = {};
+
+  /* Typing-test evidence (Batch 1, 29 Dec 2026): the +10 claim used
+   * to need nothing but the wallet button — no test at all. A claim
+   * now needs an actual recent typing result: either passed in by the
+   * caller, or read from this account's on-device DK2 store
+   * ("dk2:<uid>", the per-account key dk2.js writes results under).
+   * The result must be a finished test (type Test / urdu-test) with
+   * sane numbers, no older than 24h, and NEWER than the last paid
+   * typing claim — so one result cannot fund two claims and an old
+   * result cannot be replayed hourly. Honest limit: the store is
+   * device-local, so a determined user can fabricate a local result;
+   * this binds the claim to a result record, it is not server proof. */
+  var TYPING_EVIDENCE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+  function localTypingResults(uid) {
+    try {
+      var raw = window.localStorage.getItem("dk2:" + uid);
+      var data = raw ? JSON.parse(raw) : null;
+      return (data && Array.isArray(data.results)) ? data.results : [];
+    } catch (e) { return []; }
+  }
+  function typingEvidenceOk(uid, evidence, lastEarnMs) {
+    var rows = evidence ? [evidence] : localTypingResults(uid);
+    var now = Date.now();
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r) continue;
+      var type = String(r.type || r.kind || "").toLowerCase();
+      if (type !== "test" && type !== "urdu-test") continue;
+      var when = tsMs(r.date != null ? r.date : r.dateMs);
+      if (!isFinite(when) && typeof r.date === "string") when = Date.parse(r.date);
+      var wpm = Number(r.wpm), acc = Number(r.acc);
+      if (!isFinite(when) || !isFinite(wpm) || wpm <= 0) continue;
+      if (!isFinite(acc) || acc < 0 || acc > 100) continue;
+      if (when > now + 5 * 60 * 1000) continue;              /* future-dated */
+      if (now - when > TYPING_EVIDENCE_MAX_AGE_MS) continue; /* stale */
+      if (lastEarnMs && when <= lastEarnMs) continue;        /* already paid for */
+      return true;
+    }
+    return false;
+  }
 
   /**
    * Claim coins for an earn key (writes ledger + updates cooldown stamp).
@@ -157,19 +266,34 @@
    * truth for exactly-once, and the stamp is only a fast-path hint.
    * @param {string} uid
    * @param {string} key - Earn key.
-   * @param {number} [coinsOverride] - For lessons (default LESSON_COINS).
+   * @param {object} [evidence] - Typing result record for
+   *   "typing_test" claims; omitted = read the account's DK2 store.
+   *   Coins always come from the earn table — there is deliberately
+   *   no amount parameter any more (the old coinsOverride let a
+   *   caller name its own payout).
    * @returns {Promise<object>}
    */
-  function claim(uid, key, coinsOverride) {
+  function claim(uid, key, evidence) {
+    var def = earnDef(key);
+    if (!def) return Promise.resolve({ error: "invalid_key", waitMs: 0 });
     var lockKey = uid + "|" + key;
     if (claimLocks[lockKey]) {
       return Promise.resolve({ error: "in_progress", waitMs: 0 });
     }
     claimLocks[lockKey] = true;
-    var def = EARN[key];
-    var coins = (coinsOverride != null) ? coinsOverride : (def ? def.coins : LESSON_COINS);
-    var label = def ? def.label : ("Lesson complete (" + key.replace("lesson_", "") + ")");
+    var coins = def.coins;
     return earnStatus(uid, key).then(function (check) {
+      if (check.alreadyClaimed) {
+        delete claimLocks[lockKey];
+        return { error: "already_claimed", waitMs: 0 };
+      }
+      if (key === "typing_test" && !typingEvidenceOk(uid, evidence, check.lastEarnMs || 0)) {
+        /* No recent finished test newer than the last paid claim:
+         * the button alone never credits. Manual claim + 1h cooldown
+         * + exactly-once are unchanged for users with a real result. */
+        delete claimLocks[lockKey];
+        return { error: "no_result", waitMs: 0 };
+      }
       if (check.error) {
         /* Ledger could not be checked (read timeout / error): refuse
          * the claim — never fail-open. The caller surfaces this as a
@@ -374,6 +498,8 @@
   window.TFWallet = {
     EARN: EARN,
     LESSON_COINS: LESSON_COINS,
+    LESSON_IDS: LESSON_IDS,
+    earnDef: earnDef,
     BATTLE_REWARDS: BATTLE_REWARDS,
     canEarn: canEarn,
     earnStatus: earnStatus,

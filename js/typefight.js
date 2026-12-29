@@ -432,7 +432,9 @@
    * as the ledger-side cooldown check. No orderBy: a single-field
    * equality filter uses Firestore's automatic single-field indexes,
    * so no composite index is needed; the newest entry is picked
-   * client-side by max clientTs. WHY the ledger, not just the profile
+   * client-side by max SERVER timestamp (entry.ts, falling back to
+   * clientTs only for entries written before ts existed) so a forged
+   * clientTs cannot hide or backdate the latest earn. WHY the ledger, not just the profile
    * stamp: the profile stamp write (TF.saveProfile) can be DENIED by
    * Firestore rules while the ledger append succeeds, so a profile-only
    * check would let the same earn be claimed again after a reload.
@@ -446,9 +448,12 @@
     return ledgerRef(uid).where("reason", "==", "earn:" + key).get()
       .then(function (snap) {
         var best = null;
+        var bestMs = -Infinity;
         snap.forEach(function (d) {
           var data = d.data();
-          if (!best || (Number(data.clientTs) || 0) > (Number(best.clientTs) || 0)) best = data;
+          var ms = (data.ts && typeof data.ts.toMillis === "function")
+            ? data.ts.toMillis() : (Number(data.clientTs) || 0);
+          if (!best || ms > bestMs) { best = data; bestMs = ms; }
         });
         return best;
       });

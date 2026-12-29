@@ -167,7 +167,16 @@ document.addEventListener("DOMContentLoaded", function () {
     setBusy(true);
     DKF.auth().createUserWithEmailAndPassword(em, pw.value)
       .then(function (cred) {
-        return cred.user.updateProfile({ displayName: nm }).catch(function () {}).then(function () { return cred.user; });
+        /* Email verification (Batch 1, 29 Dec 2026): send it at
+         * signup on this stack too (account.js does the same on the
+         * directory stack). Awaited so the redirect cannot abort it;
+         * a send failure never fails the signup. */
+        var verify = (!cred.user.emailVerified && cred.user.sendEmailVerification)
+          ? cred.user.sendEmailVerification().catch(function () {})
+          : Promise.resolve();
+        return verify.then(function () {
+          return cred.user.updateProfile({ displayName: nm }).catch(function () {}).then(function () { return cred.user; });
+        });
       })
       .then(function (user) { return DKF.ensureUserDoc(user); })
       .then(function () { window.location.href = "dashboard.html"; })

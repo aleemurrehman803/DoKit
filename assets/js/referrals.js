@@ -1579,12 +1579,84 @@
   }
 
   /* ---------- claims (reward_claims) ---------- */
+  /* Locked claim amount for a kind, recomputed from RATES + the claim's
+   * own detail — NEVER from a client-supplied amount (Batch 1, 29 Dec
+   * 2026: createClaim used to store whatever amount the caller passed
+   * and adminSettleClaim paid claim.amount verbatim, so a tampered
+   * amount was one admin click from being paid). Returns NaN for an
+   * unknown kind or a detail that cannot price the claim; callers must
+   * refuse NaN instead of falling back to the stored amount. 'appeal'
+   * is priced from the appealed claim, so it is handled by the caller
+   * (it needs a doc read) and returns NaN here. */
+  function claimAmountFor(kind, detail) {
+    var dt = detail || {};
+    switch (kind) {
+      case 'words': return Number(RATES.WORD_MILESTONES[dt.threshold]) || NaN;
+      case 'speed': return Number(RATES.SPEED_ACHIEVEMENTS[dt.threshold]) || NaN;
+      case 'lesson-set':
+        return ['beginner', 'intermediate', 'advanced', 'story'].indexOf(dt.level) !== -1
+          ? RATES.LESSON_SET_REWARD : NaN;
+      case 'course': return RATES.COURSE_REWARD;
+      case 'typefight-win': {
+        var wins = Math.floor(Number(dt.wins));
+        if (!isFinite(wins) || wins < 1) { return NaN; }
+        return Math.min(wins * RATES.TYPEFIGHT_WIN, RATES.TYPEFIGHT_DAILY_CAP);
+      }
+      case 'weekly': return RATES.WEEKLY_CHALLENGE.reward;
+      case 'profile': return RATES.PROFILE_BONUS;
+      case 'birthday': return RATES.BIRTHDAY_BONUS;
+      case 'comeback': return RATES.COMEBACK_BONUS;
+      case 'ambassador': return RATES.AMBASSADOR.coins;
+      case 'legendary':
+        return RATES.LEGENDARY_BADGES.indexOf(dt.badgeId) !== -1
+          ? RATES.LEGENDARY_COINS : NaN;
+      case 'bug': return RATES.BUG_BONUS;
+      case 'challenge': return RATES.CHALLENGE_REWARD;
+      case 'pair-streak': return RATES.PAIR_STREAK.coins;
+      case 'class': return RATES.CLASS_BONUS.coins;
+      case 'refund': return RATES.REFUND.coins;
+      case 'season-chest': {
+        /* doneCount is stamped into detail at creation (renderSeason);
+         * a legacy claim without it cannot be priced honestly, so it
+         * is refused at settle and the admin rejects it for re-claim
+         * instead of paying an unverifiable amount. */
+        var done = Math.floor(Number(dt.doneCount));
+        if (!isFinite(done) || done < 1 || done > 3) { return NaN; }
+        return seasonChestAmount(done);
+      }
+      default: return NaN;
+    }
+  }
   function createClaim(uid, kind, amount, detail) {
+    /* The amount argument is IGNORED for pricing (kept in the signature
+     * so existing callers do not break): the stored amount is always
+     * the locked rate for the kind. A non-finite / non-positive amount
+     * argument is still refused, because it means the caller itself is
+     * broken or tampering. */
     var d = coreDb();
     var missingMsg = 'Missing claim input.';
-    if (!d || !uid || !kind || !(Number(amount) > 0)) { return Promise.reject(coreErr(missingMsg)); }
-    var doc = { uid: uid, kind: kind, amount: Number(amount), detail: detail || {}, status: 'pending', createdAt: serverTimestamp() };
-    return d.collection('reward_claims').add(doc);
+    if (!d || !uid || !kind || !isFinite(Number(amount)) || !(Number(amount) > 0)) { return Promise.reject(coreErr(missingMsg)); }
+    function add(priced) {
+      var doc = { uid: uid, kind: kind, amount: priced, detail: detail || {}, status: 'pending', createdAt: serverTimestamp() };
+      return d.collection('reward_claims').add(doc);
+    }
+    if (kind === 'appeal') {
+      /* An appeal is worth exactly what the appealed claim is worth
+       * under the locked rates — read that claim and price IT, never
+       * the amount the appeal form copied. */
+      var appealedId = detail && detail.appealedClaimId;
+      if (!appealedId) { return Promise.reject(coreErr(missingMsg)); }
+      return d.collection('reward_claims').doc(appealedId).get().then(function (snap) {
+        var appealed = (snap && snap.exists) ? (snap.data() || {}) : null;
+        if (!appealed || appealed.uid !== uid || appealed.kind === 'appeal') { throw coreErr(missingMsg); }
+        var priced = claimAmountFor(appealed.kind, appealed.detail);
+        if (!isFinite(priced) || priced <= 0) { throw coreErr(missingMsg); }
+        return add(priced);
+      });
+    }
+    var pricedAmount = claimAmountFor(kind, detail);
+    if (!isFinite(pricedAmount) || pricedAmount <= 0) { return Promise.reject(coreErr(missingMsg)); }
+    return add(pricedAmount);
   }
   function listMyClaims(uid) {
     var d = coreDb();
@@ -1648,17 +1720,36 @@
         if (claim.status !== 'pending') { throw coreErr(staleMsg); }
         ctx.claim = claim;
         ctx.isAppeal = claim.kind === 'appeal' || !!(claim.detail && claim.detail.apology);
-        var ledger = d.collection('users').doc(claim.uid).collection('coin_ledger');
-        return tx.get(ledger.doc(claimId)).then(function (s) {
-          ctx.mainPaid = !!(s && s.exists);
-          if (!ctx.isAppeal) { return null; }
-          return tx.get(ledger.doc(claimId + '-apology'));
-        }).then(function (s) {
-          ctx.apologyPaid = !!(s && s.exists);
-          return tx.get(d.collection('users').doc(claim.uid));
-        }).then(function (usnap) {
-          ctx.user = (usnap && usnap.exists) ? (usnap.data() || {}) : {};
-          ctx.userExists = !!(usnap && usnap.exists);
+        /* Batch 1 (29 Dec 2026): price the claim from the locked
+         * rates, never from claim.amount (client-supplied at create
+         * time). An appeal is priced from the appealed claim, read
+         * inside this transaction; anything unpriceable refuses the
+         * settle so the admin rejects it instead of paying a guess. */
+        var appealedId = (claim.kind === 'appeal' && claim.detail) ? claim.detail.appealedClaimId : null;
+        var priceP = appealedId
+          ? tx.get(d.collection('reward_claims').doc(appealedId)).then(function (asnap) {
+              var appealed = (asnap && asnap.exists) ? (asnap.data() || {}) : null;
+              if (!appealed || appealed.uid !== claim.uid || appealed.kind === 'appeal') { return NaN; }
+              return claimAmountFor(appealed.kind, appealed.detail);
+            })
+          : Promise.resolve(claimAmountFor(claim.kind, claim.detail));
+        return priceP.then(function (priced) {
+          if (!isFinite(priced) || priced <= 0) {
+            throw coreErr('Claim amount cannot be verified against the locked rates. Reject this claim instead of settling it.');
+          }
+          ctx.pricedAmount = priced;
+          var ledger = d.collection('users').doc(claim.uid).collection('coin_ledger');
+          return tx.get(ledger.doc(claimId)).then(function (s) {
+            ctx.mainPaid = !!(s && s.exists);
+            if (!ctx.isAppeal) { return null; }
+            return tx.get(ledger.doc(claimId + '-apology'));
+          }).then(function (s) {
+            ctx.apologyPaid = !!(s && s.exists);
+            return tx.get(d.collection('users').doc(claim.uid));
+          }).then(function (usnap) {
+            ctx.user = (usnap && usnap.exists) ? (usnap.data() || {}) : {};
+            ctx.userExists = !!(usnap && usnap.exists);
+          });
         });
       }).then(function () {
         /* -- WRITE PHASE (no tx.get after this point). */
@@ -1667,7 +1758,9 @@
         var coins = 0;
         var ledgerWrites = [];
         if (!ctx.mainPaid) {
-          var mainAmount = Number(claim.amount) || 0;
+          /* Locked-rate price computed in the read phase — the stored
+           * claim.amount is never trusted here. */
+          var mainAmount = ctx.pricedAmount;
           coins += mainAmount;
           paid += mainAmount;
           ledgerWrites.push({ docId: claimId, rec: { uid: claim.uid, amount: mainAmount, by: adminUid, createdAt: serverTimestamp(), reason: 'claim settlement', kind: claim.kind, claimId: claimId } });
@@ -1721,22 +1814,41 @@
   }
 
   /* ---------- purchases (plan_purchases) ---------- */
-  function purchaseDefaultCoins(kind) {
+  /* THE locked purchase price table — the only place a plan price is
+   * decided (Batch 1, 29 Dec 2026). Before this, requestPurchase stored
+   * a caller-supplied coins value and adminApprovePurchase charged
+   * Number(p.coins): a 1-coin Pro, or a NEGATIVE coins value that
+   * minted coins on approval, was one admin click away. Now the price
+   * is always recomputed from kind (+ purchase history for the renewal
+   * loyalty month); any stored/client coins value is ignored.
+   * purchases is only needed for 'renewal' (loyalty at the 4th
+   * consecutive month); without history a renewal prices at Pro. */
+  function purchasePriceFor(kind, purchases) {
     if (kind === 'pro') { return RATES.PRO_COINS; }
     if (kind === 'team') { return RATES.TEAM_COINS; }
     if (kind === 'trial') { return RATES.TRIAL_COINS; }
     if (kind === 'gift') { return RATES.GIFT_COINS; }
     if (kind === 'upgrade') { return RATES.UPGRADE_DIFF; }
-    if (kind === 'renewal') { return RATES.PRO_COINS; }
-    return 0;
+    if (kind === 'renewal') {
+      return consecutiveProTeamCount(purchases) === 3
+        ? RATES.RENEWAL_LOYALTY.coins : RATES.PRO_COINS;
+    }
+    return NaN;
   }
   function requestPurchase(uid, kind, opts) {
     var d = coreDb();
     var o = opts || {};
-    var valid = ['pro', 'team', 'trial', 'gift', 'upgrade', 'renewal'].indexOf(kind) !== -1;
+    var price = purchasePriceFor(kind);
     var badMsg = 'Unknown purchase type.';
-    if (!d || !uid || !valid) { return Promise.reject(coreErr(badMsg)); }
-    var doc = { uid: uid, kind: kind, coins: (o.coins != null ? Number(o.coins) : purchaseDefaultCoins(kind)), status: 'pending', createdAt: serverTimestamp() };
+    if (!d || !uid || !isFinite(price) || price <= 0) { return Promise.reject(coreErr(badMsg)); }
+    /* A caller still passing coins must pass a sane one: negative,
+     * zero or non-finite is refused outright (tamper/bug signal),
+     * while any positive value is ignored in favour of the locked
+     * price stored below. */
+    if (o.coins != null && (!isFinite(Number(o.coins)) || Number(o.coins) <= 0)) {
+      return Promise.reject(coreErr(badMsg));
+    }
+    var doc = { uid: uid, kind: kind, coins: price, status: 'pending', createdAt: serverTimestamp() };
     if (o.recipientCode) { doc.recipientCode = o.recipientCode; }
     if (o.recipientUid) { doc.recipientUid = o.recipientUid; }
     if (o.poolId) { doc.poolId = o.poolId; }
@@ -1815,12 +1927,13 @@
             throw coreErr(trialMsg);
           }
         }
-        if (p.kind === 'renewal') {
-          ctx.price = consecutiveProTeamCount(ctx.mine) === 3 ? RATES.RENEWAL_LOYALTY.coins : RATES.PRO_COINS;
-        } else if (p.kind === 'upgrade') {
-          ctx.price = RATES.UPGRADE_DIFF;
-        } else {
-          ctx.price = Number(p.coins) || purchaseDefaultCoins(p.kind);
+        /* Locked price by kind — the stored p.coins is client-supplied
+         * history and is NEVER charged (a tampered 1-coin or negative
+         * request still pays the full locked price, and an unknown
+         * kind refuses instead of charging a stored number). */
+        ctx.price = purchasePriceFor(p.kind, ctx.mine);
+        if (!isFinite(ctx.price) || ctx.price <= 0) {
+          throw coreErr('Unknown purchase type.');
         }
         /* -- READ 3: gift recipient resolution — plain reads inside
          * the update function (resolveRecipientUid queries users,
@@ -2070,9 +2183,13 @@
       votes.forEach(function (v) { if (v.choice === choice) { forChoice++; } });
       var majorityMsg = 'The requested choice does not hold a majority of votes.';
       if (forChoice * 2 <= votes.length) { throw coreErr(majorityMsg); }
-      var spendAmount = (amount != null ? Number(amount) : (choice === 'team-plan' ? RATES.TEAM_COINS : (choice === 'gift' ? RATES.GIFT_COINS : NaN)));
+      /* Plan-shaped spends price from the locked table like every
+       * other purchase; only a contest prize is a variable amount,
+       * and even that must be finite and positive. */
+      var spendAmount = choice === 'team-plan' ? RATES.TEAM_COINS
+        : (choice === 'gift' ? RATES.GIFT_COINS : Number(amount));
       var amountMsg = 'A spend amount is required for this choice.';
-      if (isNaN(spendAmount) || spendAmount <= 0) { throw coreErr(amountMsg); }
+      if (!isFinite(spendAmount) || spendAmount <= 0) { throw coreErr(amountMsg); }
       var recipientStep = Promise.resolve(null);
       if (choice === 'gift') {
         /* Gift spend needs a recipientCode stored on a winning vote;
@@ -5046,7 +5163,9 @@
         /* Badge ONLY on the all-3 chest: partial chests pay their
          * per-quest amounts with no badge, and Part 1 settle appends
          * the badge only when detail carries a badgeId. */
-        var detail = { season: season.key };
+        /* doneCount rides in detail so settle can recompute the
+         * locked chest amount instead of trusting claim.amount. */
+        var detail = { season: season.key, doneCount: quests.doneCount };
         if (quests.doneCount === 3) { detail.badgeId = 'season-' + season.key; }
         createClaim(uid, 'season-chest', amount, detail).then(function () {
           refxNote(container, sentText);
@@ -5684,6 +5803,7 @@
     createClaim: createClaim, listMyClaims: listMyClaims, countPendingClaims: countPendingClaims, adminListClaims: adminListClaims,
     adminSettleClaim: adminSettleClaim, adminRejectClaim: adminRejectClaim,
     requestPurchase: requestPurchase, adminApprovePurchase: adminApprovePurchase,
+    purchasePriceFor: purchasePriceFor, claimAmountFor: claimAmountFor,
     adminRejectPurchase: adminRejectPurchase, requestRefund: requestRefund,
     createPool: createPool, contributePool: contributePool,
     adminApproveContribution: adminApproveContribution, adminActivatePool: adminActivatePool,

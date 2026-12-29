@@ -18,6 +18,8 @@ var DK_STR = {
   "tfw_claiming": "Claiming…",
   "tfw_coins": "+{n} coins!",
   "tfw_claim_fail": "Claim failed — try again",
+  "tfw_no_result": "Complete a typing test first, then claim.",
+  "tfw_already": "Already claimed.",
 };
 try { if (window.DKI18N) DKI18N.add("en", DK_STR); } catch (e) {}
 /* WHY the DK_STR fallback (not just the engine): on the canonical
@@ -188,7 +190,8 @@ document.addEventListener("DOMContentLoaded", function () {
          * the note AND the button exactly as-is — no guess, no
          * disabled-with-no-feedback state. */
         if (c.error) return;
-        if (c.ok) { note.textContent = dkT("tfw_ready"); btn.disabled = false; }
+        if (c.alreadyClaimed) { note.textContent = dkT("tfw_already"); btn.disabled = true; }
+        else if (c.ok) { note.textContent = dkT("tfw_ready"); btn.disabled = false; }
         else { note.textContent = dkT("tfw_wait").replace("{wait}", TFWallet.fmtWait(c.waitMs)); btn.disabled = true; }
       }).catch(function () {});
     }
@@ -219,6 +222,15 @@ document.addEventListener("DOMContentLoaded", function () {
           toast(dkT("tfw_claim_fail"));
           note.textContent = prevNote;
           btn.disabled = false;
+        } else if (res.error === "no_result") {
+          /* Typing +10 needs a recent finished test newer than the
+           * last paid claim — say so plainly and re-enable. */
+          note.textContent = dkT("tfw_no_result");
+          toast(dkT("tfw_no_result"));
+          btn.disabled = false;
+        } else if (res.error === "already_claimed" || res.error === "invalid_key") {
+          note.textContent = dkT("tfw_already");
+          btn.disabled = true;
         } else if (res.error === "cooldown") {
           note.textContent = dkT("tfw_wait").replace("{wait}", TFWallet.fmtWait(res.waitMs));
           toast(dkT("tfw_cooldown"));
