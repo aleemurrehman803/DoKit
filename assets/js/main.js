@@ -1586,6 +1586,17 @@ function dokiMicStop(){
     } catch (e) { window.dkSwallow && window.dkSwallow(e, 'main.js'); }
   }
   window.dkApplyHeaderAuth = applyHeaderAuth;
+  /* Batch 2: footer Admin link ships hidden on every page; account.js
+   * calls this with its isAdmin() result (admins/{uid} doc check), so
+   * only a signed-in admin ever sees it. Guests/non-admins: stays
+   * hidden, no layout change (the link simply is not rendered). */
+  window.dkRevealAdminLink = function (isAdmin) {
+    try {
+      document.querySelectorAll('a.dk-admin-link').forEach(function (a) {
+        a.hidden = !isAdmin;
+      });
+    } catch (e) { window.dkSwallow && window.dkSwallow(e, 'main.js'); }
+  };
   /* Boot in RESOLVING, not from the stale flag. If Firebase never
    * reports within 15s (SDK blocked), fall back to the flag hint —
    * the next auth report still corrects it. */
@@ -2119,34 +2130,23 @@ function dokiMicStop(){
       }
     });
   })();
-  // Rules copy helper (admin tool, restored from the old site):
-  // fetch the legacy rules from the public repo and copy them.
-  // If automatic copy is blocked, show the text for manual copy.
+  // Rules copy helper — DISABLED (Batch 2, 29 Dec 2026). This used to
+  // fetch the legacy 433-line firestore.rules from the repo and copy
+  // them for pasting into the Firebase console. Those are NOT the live
+  // rules: live rules are the R1 ruleset, managed/published only from
+  // the deploy folder with the owner's named approval. Pasting legacy
+  // rules would strip live protection, so the button now only warns —
+  // nothing is fetched, copied, or published from here.
   (function copyRules(){
     var btn = document.getElementById('copyBtn'); if (!btn) { return; }
     var status = document.getElementById('copyStatus');
-    var fallback = document.getElementById('copyFallback');
+    btn.disabled = true;
+    btn.setAttribute('aria-disabled', 'true');
     btn.addEventListener('click', function () {
-      fetch('https://raw.githubusercontent.com/aleemurrehman803/DoKit/main/firestore.rules')
-        .then(function (r) {
-          if (!r.ok) { throw new Error(dkT('rsv_1004', 'Rules file not found (HTTP ') + r.status + ')'); }
-          return r.text();
-        })
-        .then(function (text) {
-          function done() {
-            if (status) { status.textContent = dkT('rsv_0967', 'Copied! ') + text.length + dkT('rsv_1045', ' chars. Now paste into the Firebase console.'); }
-          }
-          function showFallback() {
-            if (fallback) { fallback.hidden = false; fallback.value = text; fallback.select(); }
-            if (status) { status.textContent = dkT('rsv_1044', 'Automatic copy is blocked in this browser — the rules are selected below; copy them manually (') + text.length + dkT('rsv_1046', ' chars).'); }
-          }
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done).catch(showFallback);
-          } else { showFallback(); }
-        })
-        .catch(function (e) {
-          if (status) { status.textContent = dkT('rsv_0968', 'Could not fetch the rules file: ') + e.message + dkT('rsv_0955', ' — check the repo, or paste the rules manually.'); }
-        });
+      if (status) {
+        status.textContent = 'Disabled: legacy rules are not the live rules. ' +
+          'Live rules are the R1 ruleset from the deploy folder — never paste legacy rules into the Firebase console.';
+      }
     });
   })();
   // Hero H1 translation (restore): the home H1 holds a .grad span,

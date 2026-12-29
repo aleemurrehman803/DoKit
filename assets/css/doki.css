@@ -143,3 +143,47 @@
  * button edge to edge; overflow:hidden clips it to the round button. */
 #chat-fab { padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 #chat-fab .doki { width: 60px; height: 60px; border-radius: 50%; overflow: hidden; flex: none; }
+
+/* ---- chat FAB + panel structure (Batch 2, 29 Dec 2026) ----
+ * Moved here from style.css so the flat pages can run the same Doki
+ * with doki.css alone (they do not load style.css). Directory pages
+ * load style.css then doki.css, so these rules still apply there;
+ * var() fallbacks carry the light-theme values for flat pages. */
+#chat-fab{position:fixed;right:20px;bottom:20px;z-index:90;width:60px;height:60px;border-radius:50%;background:linear-gradient(135deg,var(--violet,#6C4CF1),var(--violet-deep,#4B2FD6));border:0;color:var(--on-accent,#fff);font-size:26px;cursor:pointer;box-shadow:0 12px 28px rgba(var(--violet-rgb,108,76,241),.5);transition:transform .15s}
+#chat-fab:hover{transform:translateY(-2px)}
+#chat-fab:active{transform:translateY(0)}
+#chat-fab img{display:block;border-radius:50%;object-fit:cover}
+/* Panel widened 340 -> 380px (T031); max-width keeps small screens fitting. */
+#chat-panel{position:fixed;right:20px;bottom:92px;z-index:90;width:380px;max-width:calc(100vw - 40px);background:var(--surface,#FFFFFF);border:1px solid var(--line,#D8D2F0);border-radius:18px;box-shadow:0 20px 50px rgba(0,0,0,.5);display:none;color:var(--text,#17142E)}
+#chat-panel.open{display:block}
+.chat-mode{display:flex;align-items:center;gap:10px;padding:10px 18px;border-top:1px solid var(--line,#D8D2F0)}
+.chat-mode span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted,#5A5470);font-size:14px}
+.chat-mode .btn{flex:none;padding:10px var(--pad-compact,14px)}
+.dk-thinking{display:inline-flex;gap:4px;align-items:center}
+.dk-thinking i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.4;animation:dkthink 1s infinite}
+.dk-thinking i:nth-child(2){animation-delay:.15s}
+.dk-thinking i:nth-child(3){animation-delay:.3s}
+@keyframes dkthink{0%,100%{opacity:.25;transform:none}50%{opacity:1;transform:translateY(-2px)}}
+#chat-panel .chead{padding:var(--pad-compact,14px) 18px;border-bottom:1px solid var(--line,#D8D2F0);font-weight:800;display:flex;align-items:center;gap:10px}
+#chat-log{padding:var(--pad-compact,14px) 18px;max-height:280px;overflow:auto}
+/* Bubbles: user = violet/white, bot = surface2 (N07); long strings wrap (N14). */
+.msg{margin:8px 0;padding:10px 12px;border-radius:14px 14px 4px 14px;background:var(--violet,#6C4CF1);color:var(--on-accent,#fff);overflow-wrap:anywhere}
+.msg.bot{background:var(--surface2,#EDE9FF);color:var(--text,#17142E);border-radius:14px 14px 14px 4px}
+#chat-form{display:flex;gap:4px;padding:12px 10px;border-top:1px solid var(--line,#D8D2F0)}
+#chat-form input{flex:1;min-width:0;padding:12px 8px}
+#chat-form button[type="submit"]{flex:none;padding:8px 10px;font-size:13px}
+#chat-form .doki-mic-btn{padding:7px 8px}
+.doki-suggest{margin:4px 0 8px}
+.doki-suggest-label{display:block;color:var(--muted,#5A5470);font-size:13px;margin:2px 0 6px}
+/* Chip look duplicated in scoped form: the shared .chip lives in
+ * style.css, which flat pages do not load. Same values. */
+.doki-suggest .chip{display:inline-block;background:var(--surface2,#EDE9FF);border:1px solid var(--line,#D8D2F0);border-radius:99px;padding:5px 11px;margin:3px 4px 3px 0;text-decoration:none;color:var(--text,#17142E);font-size:14px;font-family:inherit;cursor:pointer;text-align:left;white-space:normal}
+.doki-source{font-size:13px;color:var(--muted,#5A5470)}
+/* Close button (F36, created by main.js): 44px touch target. */
+.chat-close{margin-left:auto;min-width:44px;min-height:44px;padding:0;background:transparent;border:0;border-radius:var(--r-sm,8px);color:var(--muted,#5A5470);font-size:22px;line-height:1;cursor:pointer}
+.chat-close:hover{color:var(--text,#17142E)}
+@media (max-width:480px){
+  #chat-panel{right:12px;max-width:calc(100vw - 24px)}
+  #chat-log{max-height:38vh}
+}
+@media print{#chat-fab,#chat-panel{display:none!important}}

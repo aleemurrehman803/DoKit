@@ -815,6 +815,7 @@
           applyAccountIsolation(null);
           currentDoc = null;
           syncHeader(null, null);
+          if (window.dkRevealAdminLink) { window.dkRevealAdminLink(false); }
           bindGuestPages();
           admGate(true);
           maintenanceCheck(null, false);
@@ -825,6 +826,7 @@
           syncHeader(user, currentDoc);
           bindAuthedPages(user, currentDoc);
           DKA.isAdmin(user.uid).then(function (adm) {
+            if (window.dkRevealAdminLink) { window.dkRevealAdminLink(adm); }
             if ($('adm-gate')) {
               if (adm) { admLoad(user); } else { admGate(false); }
             }
@@ -835,6 +837,7 @@
           syncHeader(user, currentDoc);
           bindAuthedPages(user, currentDoc);
           DKA.isAdmin(user.uid).then(function (adm) {
+            if (window.dkRevealAdminLink) { window.dkRevealAdminLink(adm); }
             if ($('adm-gate')) {
               if (adm) { admLoad(user); } else { admGate(false); }
             }

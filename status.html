@@ -21,6 +21,7 @@
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/tokens.css">
 <link rel="stylesheet" href="css/hub.css">
+<link rel="stylesheet" href="assets/css/doki.css">
 <style>
   .status-dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#22a06b; margin-inline-end:.5rem; }
   .status-row { display:flex; justify-content:space-between; align-items:center; padding:var(--sp-2) 0; border-bottom:1px solid var(--dk-border,#e3e1f0); }
@@ -54,18 +55,14 @@
   </section>
 </main>
 <footer id="site-foot"></footer>
-<div id="dk-assistant-root"></div>
 <script src="js/i18n-v2.js" defer></script>
 <script src="js/i18n-hotfix.js?v=20261008-08" defer></script>
   <script src="js/i18n-misc.js" defer></script>
 <script src="js/ui.js" defer></script>
-<script src="js/assistant-kb.js" defer></script>
-<script src="js/assistant.js" defer></script>
-<script src="js/assistant-ai.js" defer></script>
-<script src="js/assistant-memory.js" defer></script>
-<script src="js/assistant-enhance.js" defer></script>
-<script src="js/doki-personality.js?v=20261009-10" defer></script>
-<script type="module" src="js/assistant-ai-init.js"></script>
+<!-- Doki (key-free, KB-only): same loader as directory pages —
+     assets/css/doki.css + assets/js/main.js. No API key, ever. -->
+<button id="chat-fab" aria-label="Chat with Doki" data-i18n-aria="doki_chat"><span class="doki doki--face doki--idle"><img class="doki-photo" src="assets/img/doki-photo.png" alt="Doki, the DoKit assistant" srcset="assets/img/doki-photo-96.png 96w, assets/img/doki-photo-192.png 192w, assets/img/doki-photo.png 400w" sizes="60px" width="400" height="400"><span class="doki-thinkdots" aria-hidden="true"><i></i><i></i><i></i></span><span class="doki-zzz" aria-hidden="true"><span>z</span><span>z</span><span>z</span></span><span class="doki-micring" aria-hidden="true"></span></span></button><div id="chat-panel" role="dialog" aria-label="Doki chatbot preview" data-i18n-aria="rsv_1075"><div class="chead"><span class="doki doki--face doki--idle doki-head"><img class="doki-photo" src="assets/img/doki-photo.png" alt="" aria-hidden="true" srcset="assets/img/doki-photo-96.png 96w, assets/img/doki-photo-192.png 192w, assets/img/doki-photo.png 400w" sizes="64px" loading="lazy" width="400" height="400"><span class="doki-thinkdots" aria-hidden="true"><i></i><i></i><i></i></span><span class="doki-zzz" aria-hidden="true"><span>z</span><span>z</span><span>z</span></span><span class="doki-micring" aria-hidden="true"></span></span><span data-i18n="rsv_1076">Doki — DoKit Assistant</span> <span class="muted" data-i18n="rsv_1077">(preview)</span></div><div id="chat-log"><div class="msg bot" data-i18n="rsv_1072">Assalam-o-Alaikum! Main Doki hoon. DoKit ke tools, typing aur pricing ke baare me poochein — main site ki apni maloomat se jawab dunga. Neeche kisi page par click karein ya sawal likhein.</div></div><form id="chat-form" data-tools="tools/" data-pricing="pricing/" data-faq="faq/" data-contact="contact/" data-compressor="tools/image-compressor/" data-resizer="tools/image-resizer/" data-converter="tools/image-converter/" data-counter="tools/word-counter/" data-case="tools/case-converter/" data-typing="typing/" data-lessons="typing/lessons/" data-games="typing/games/" data-board="tools/board-photo/" data-password="tools/password-generator/" data-unit="tools/unit-converter/" data-qr="tools/qr-generator/" data-battle="typefight/battle/" data-wall="wall-of-love/" data-changelog="changelog/" data-status="status/" data-api="api/" data-design="design-system/" data-practice="typing/practice/" data-results="typing/results/" data-progress="typing/progress/" data-dashboard="typing/dashboard/" data-certificate="typing/certificate/"><input id="chat-input" type="text" placeholder="Apna sawal likhein…" data-i18n-ph="rsv_1073" aria-label="Chatbot sawal" data-i18n-aria="rsv_1074"><button class="btn doki-mic-btn" type="button" id="chat-mic" aria-label="Voice input" data-i18n-aria="doki_mic_btn"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 18v3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><button class="btn" type="submit" data-i18n="form_send">Send message</button></form></div>
+<script src="assets/js/main.js" defer></script>
 <script src="js/nav-init.js" defer></script>
 </body>
 </html>

@@ -1,22 +1,17 @@
 <!DOCTYPE html>
-<html>
-<head><title>Copy Firestore Rules</title></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Firestore Rules Copy Helper — Disabled | DoKit</title>
+</head>
 <body>
-<h1>Firestore Rules Copy Helper</h1>
-<p>Click the button to copy rules to clipboard, then paste into Firebase console.</p>
-<button id="copyBtn" style="padding:20px 40px;font-size:18px;">Copy Rules to Clipboard</button>
-<p id="status"></p>
-<script>
-document.getElementById('copyBtn').onclick = async () => {
-  try {
-    const r = await fetch('https://raw.githubusercontent.com/aleemurrehman803/DoKit/main/firestore.rules');
-    const text = await r.text();
-    await navigator.clipboard.writeText(text);
-    document.getElementById('status').textContent = 'Copied! ' + text.length + ' chars. Now paste into Firebase console.';
-  } catch(e) {
-    document.getElementById('status').textContent = 'Error: ' + e.message;
-  }
-};
-</script>
+<h1>Firestore Rules Copy Helper — Disabled</h1>
+<p><strong>⚠️ This helper is disabled. It used to copy the legacy 433-line Firestore rules from the repo — those are NOT the live rules. The live rules are the R1 ruleset, managed and published only from the deploy folder with the owner's named approval. Never paste legacy rules into the Firebase console: doing so would replace the live R1 protection with the old, weaker set.</strong></p>
+<button id="copyBtn" type="button" disabled aria-disabled="true" style="padding:20px 40px;font-size:18px;">Copying disabled — legacy rules are not live rules</button>
+<p id="status" role="alert">⚠️ This helper is disabled. It used to copy the legacy 433-line Firestore rules from the repo — those are NOT the live rules. The live rules are the R1 ruleset, managed and published only from the deploy folder with the owner's named approval. Never paste legacy rules into the Firebase console: doing so would replace the live R1 protection with the old, weaker set.</p>
+<!-- Batch 2: the old fetch-and-copy script was removed on purpose.
+     Nothing on this page fetches, copies, or publishes any rules. -->
 </body>
 </html>
